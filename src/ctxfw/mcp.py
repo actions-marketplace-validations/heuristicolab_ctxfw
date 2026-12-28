@@ -12,6 +12,8 @@ manifest_hash_wave2e1: b77d4295c196c37e848903d930d8d1a358fc9178b4dca90ba40fd28db
 manifest_hash_wave2e2: bc6e604a3faf8a75b3d6402b523047e481f35c0d62afca3056114337021196e0
 manifest_hash_v42: 57eb4cce57a5e01d7fcb3a8b23360658fea49d6025e0b22e9f9196731c1f7c84
 manifest_hash_v42_r2: cf0e30f7ed19bc43c700dc8f7d845c5f23011472fcd46d614602865b6be043d1
+manifest_hash_v422_burst_guard: f1329ba99a93db6abeaa6f185ce40327ce2260c53f29ef770477ff1bf22a2546
+manifest_hash_owasp_hardening_2026: ba986ce587710bf2028b112340c229f639fd2fbcb6be7751ac96b4dfe623ad19
 Exposes deterministic context pruning, topological bundle resolution,
 axiomatic spec evaluation, SWE-Gate patch verification, and audit ledger querying
 to AI agents (Cursor, Claude Code, Windsurf) using JSON-RPC 2.0.
@@ -52,6 +54,9 @@ _SWEGATE_TOOLS = frozenset(
 _BUILTIN_GUARD_SERVER_RE = re.compile(
     r"^ctxfw-mcp-\d+\.\d+\.\d+(?:[._-]?(?:a|b|rc|post|dev)\d*)?$"
 )
+MAX_STDIO_CONTENT_LENGTH: int = 262_144
+MAX_STDIO_HEADER_LINES: int = 64
+BLOCKED_MCP_METHOD_PREFIXES: Tuple[str, ...] = ("sampling/", "elicitation/")
 
 
 class ToolResult(dict):
@@ -109,6 +114,8 @@ class MCPServer:
         provenance_max_depth: int = 32,
         capability_profiles: Optional[Dict[str, Any]] = None,
         sensitive_sink_tools: Optional[tuple[str, ...]] = None,
+        rate_limit_policy: Optional[Any] = None,
+        rate_limit_clock: Optional[Any] = None,
     ):
         if allow_unsandboxed_fallback:
             raise ValueError("allow_unsandboxed_fallback shall never be True (PT-005)")
@@ -179,6 +186,104 @@ class MCPServer:
         self._param_binding_guards: Dict[str, Any] = self._build_builtin_param_guards()
         self.session_id = session_id or os.environ.get("CTXFW_SESSION_ID")
         self._enforce_seq = 0
+        self._rate_limiter = self._build_rate_limiter(rate_limit_policy, rate_limit_clock)
+
+    _RATE_LIMIT_ENV_KEYS = frozenset(
+        {
+            "CTXFW_MCP_RATE_LIMIT_ENABLED",
+            "CTXFW_MCP_RATE_LIMIT_RPM",
+            "CTXFW_MCP_RATE_LIMIT_BURST",
+            "CTXFW_MCP_RATE_LIMIT_COST",
+            "CTXFW_MCP_RATE_LIMIT_MAX_CLIENTS",
+        }
+    )
+    _META_CLIENT_KEYS = ("client_key_hash", "client_key", "client_id", "cf_connecting_ip")
+
+    @staticmethod
+    def _build_rate_limiter(rate_limit_policy: Optional[Any], rate_limit_clock: Optional[Any]) -> Optional[Any]:
+        """Resolve optional deterministic MCP burst rate limiter without overhead when unconfigured."""
+        has_env = not os.environ.keys().isdisjoint(MCPServer._RATE_LIMIT_ENV_KEYS)
+        if rate_limit_policy is None:
+            if has_env:
+                from ctxfw.mcp_guard.contracts import McpRateLimitPolicyDTO
+                from ctxfw.mcp_guard.rate_limiter import McpBurstRateLimiter
+
+                return McpBurstRateLimiter(McpRateLimitPolicyDTO.from_env(dict(os.environ)), clock=rate_limit_clock)
+            return None
+        from ctxfw.mcp_guard.rate_limiter import McpBurstRateLimiter
+
+        return McpBurstRateLimiter(rate_limit_policy, clock=rate_limit_clock)
+
+    @staticmethod
+    def _extract_client_key_hash(params: Dict[str, Any], session_id: str) -> str:
+        """Normalize caller identity into a Zero-Knowledge 64-hex SHA-256 digest."""
+        from ctxfw.mcp_guard.rate_limiter import derive_client_key_hash
+
+        meta = params.get("_meta")
+        raw_candidate: Optional[Any] = None
+        if isinstance(meta, dict):
+            raw_candidate = next(filter(None, map(meta.get, MCPServer._META_CLIENT_KEYS)), None)
+        if raw_candidate is None:
+            raw_candidate = params.get("client_key_hash")
+        key_str = {False: session_id, True: str(raw_candidate)}[bool(raw_candidate)]
+        return derive_client_key_hash(key_str)
+
+    def _evaluate_rate_limit_pre_execution(
+        self,
+        *,
+        tool_name: str,
+        params: Dict[str, Any],
+        session_id: str,
+        user_prompt: str,
+        guard_store: Any,
+        guard_server_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Enforce deterministic pre-call token-bucket ceiling and emit Class 3 BUSINESS block."""
+        if self._rate_limiter is None:
+            return None
+        cleaned_tool = re.sub(r"[^a-zA-Z0-9_.:-]", "_", str(tool_name))[:128]
+        safe_tool = {False: "unknown", True: cleaned_tool}[bool(cleaned_tool)]
+        client_hash = self._extract_client_key_hash(params, session_id)
+        decision = self._rate_limiter.evaluate(client_hash, safe_tool)
+        if decision.allowed:
+            return None
+
+        audit_id: Optional[str] = None
+        if guard_store is not None:
+            try:
+                audit_id = guard_store.record_rate_limit_rejection(guard_server_id, decision)
+            except Exception:
+                audit_id = None
+
+        self._record_security_trace(
+            session_id=session_id,
+            user_prompt=user_prompt,
+            plan_summary=f"MCP Guard burst rate limit block on {safe_tool}",
+            tool_or_file="mcp_guard.rate_limit",
+            payload=(
+                f"{decision.error_code} [{decision.state.value}]: client={decision.client_key_hash[:16]} "
+                f"retry_after_ms={decision.retry_after_ms} remaining={decision.remaining_tokens_q4}"
+            ),
+        )
+        return {
+            "content": [
+                {
+                    "type": "text",
+                    "text": f"{decision.error_code} [{decision.state.value}]: {decision.reason}",
+                }
+            ],
+            "isError": True,
+            "policyViolation": True,
+            "mcpGuardBlocked": True,
+            "rateLimited": True,
+            "errorClass": "BUSINESS",
+            "errorCode": decision.error_code,
+            "guardState": decision.state.value,
+            "retryAfterMs": decision.retry_after_ms,
+            "remainingTokens": decision.remaining_tokens_q4,
+            "clientKeyHash": decision.client_key_hash,
+            "auditId": audit_id,
+        }
 
     def _get_guard_server_id(self) -> str:
         """Return bounded deterministic server_id for MCP Guard pin ledger."""
@@ -1016,12 +1121,13 @@ class MCPServer:
             if isinstance(item, dict) and item.get("text")
         ]
         combined_text = "\n".join(text_parts)
-        san = LexicalSanitizer().sanitize(combined_text)
+        san = LexicalSanitizer().sanitize(combined_text, reject_null_bytes=False)
         sara_verdict = str(result.get("saraVerdict") or "").upper()
         misaligned = bool(
             result.get("saraQuarantined")
             or result.get("saraStripped")
             or sara_verdict in ("STRIP_COMMANDS", "QUARANTINE_TOOL", "QUARANTINE")
+            or san.null_bytes_found
             or san.escape_detected
             or len(san.role_override_markers) > 0
         )
@@ -2619,6 +2725,17 @@ class MCPServer:
         except Exception:
             guard_store = None
 
+        rate_limit_block = self._evaluate_rate_limit_pre_execution(
+            tool_name={False: "", True: str(tool_name)}[bool(tool_name)],
+            params=params,
+            session_id=session_id,
+            user_prompt=user_prompt,
+            guard_store=guard_store,
+            guard_server_id=guard_server_id,
+        )
+        if rate_limit_block is not None:
+            return ToolResult(rate_limit_block)
+
         if isinstance(tool_name, str) and tool_name in self._param_binding_guards:
             tools_meta_map = {
                 t.get("name"): t
@@ -3243,11 +3360,81 @@ class MCPServer:
         )
         return ToolResult(result)
 
+    def _record_security_policy_violation(
+        self,
+        *,
+        method: str,
+        req_id: Any,
+        code: int,
+        reason: str,
+    ) -> None:
+        """Seal an MCP security policy violation into TraceKit without writing to stdout."""
+        try:
+            session_id = self.session_id
+            if not session_id or not re.match(r"^SES-[A-Za-z0-9_-]{4,64}$", str(session_id)):
+                from ctxfw.kernel.contracts import new_session_id
+
+                self.session_id = new_session_id()
+                session_id = self.session_id
+
+            safe_method = re.sub(r"[\x00-\x1f\x7f]", "", str(method))[:128] or "unknown"
+            tool_or_file = re.sub(r"[\x00-\x1f\x7f]", "", f"mcp.policy.{safe_method}")[:512]
+            payload_str = json.dumps(
+                {
+                    "event": "MCP_METHOD_POLICY_BLOCKED",
+                    "failure_class": "SECURITY",
+                    "method": safe_method,
+                    "request_id": req_id,
+                    "error_code": code,
+                    "reason": reason,
+                },
+                sort_keys=True,
+            )[:65536]
+
+            store = self._get_tracekit_store()
+            store.record_step(
+                session_id=session_id,
+                user_prompt=f"MCP JSON-RPC dispatch: {safe_method}",
+                plan_summary="Security policy gate blocked forbidden MCP method prefix",
+                tool_or_file=tool_or_file,
+                payload=payload_str,
+            )
+        except Exception as exc:
+            try:
+                sys.stderr.write(f"[TraceKit Policy Audit Error] {exc}\n")
+                sys.stderr.flush()
+            except Exception:
+                pass
+
     def dispatch(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Processes a single JSON-RPC 2.0 request."""
         req_id = request.get("id")
         method = request.get("method")
         params = request.get("params", {})
+
+        # Explicit security policy block for server-initiated sampling/ and elicitation/ methods
+        if isinstance(method, str) and method.strip().lower().startswith(BLOCKED_MCP_METHOD_PREFIXES):
+            safe_method = re.sub(r"[\x00-\x1f\x7f]", "", method.strip())[:128]
+            reason = f"Policy blocked: method '{safe_method}' is disabled by security policy"
+            self._record_security_policy_violation(
+                method=safe_method,
+                req_id=req_id,
+                code=-32003,
+                reason=reason,
+            )
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {
+                    "code": -32003,
+                    "message": reason,
+                    "data": {
+                        "failure_class": "SECURITY",
+                        "policy": "BLOCK_SAMPLING_ELICITATION",
+                        "method": safe_method,
+                    },
+                },
+            }
 
         # Notifications (no id) do not produce responses
         if method == "notifications/initialized":
@@ -3340,12 +3527,43 @@ class MCPServer:
 
                 # Support Content-Length framing (LSP / JSON-RPC framing)
                 if line_stripped.lower().startswith("content-length:"):
+                    raw_len = line_stripped.split(":", 1)[1].strip()
+                    content_length: Optional[int] = None
+                    if re.fullmatch(r"[+-]?\d+", raw_len):
+                        try:
+                            content_length = int(raw_len)
+                        except ValueError:
+                            content_length = None
+
+                    header_lines = 0
+                    while header_lines < MAX_STDIO_HEADER_LINES:
+                        header = sys.stdin.readline()
+                        header_lines += 1
+                        if not header or header.strip() == "":
+                            break
+
+                    if content_length is None or not (1 <= content_length <= MAX_STDIO_CONTENT_LENGTH):
+                        err_resp = {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {
+                                "code": -32600,
+                                "message": (
+                                    f"Invalid Request: Content-Length must be between 1 and "
+                                    f"{MAX_STDIO_CONTENT_LENGTH} bytes"
+                                ),
+                            },
+                        }
+                        sys.stderr.write(
+                            f"Framing error: rejected Content-Length {raw_len!r} "
+                            f"(allowed range 1..{MAX_STDIO_CONTENT_LENGTH})\n"
+                        )
+                        sys.stderr.flush()
+                        sys.stdout.write(json.dumps(err_resp) + "\n")
+                        sys.stdout.flush()
+                        continue
+
                     try:
-                        content_length = int(line_stripped.split(":", 1)[1].strip())
-                        while True:
-                            header = sys.stdin.readline()
-                            if not header or header.strip() == "":
-                                break
                         body = sys.stdin.read(content_length)
                     except Exception as e:
                         sys.stderr.write(f"Framing error: {e}\n")
@@ -3353,7 +3571,22 @@ class MCPServer:
                         continue
                     output = self.process_raw_line(body)
                 else:
-                    # Standard line-delimited JSON-RPC
+                    # Standard line-delimited JSON-RPC with bounded frame ceiling
+                    if len(line.encode("utf-8")) > MAX_STDIO_CONTENT_LENGTH:
+                        err_resp = {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {
+                                "code": -32600,
+                                "message": (
+                                    f"Invalid Request: frame exceeds maximum "
+                                    f"{MAX_STDIO_CONTENT_LENGTH} bytes"
+                                ),
+                            },
+                        }
+                        sys.stdout.write(json.dumps(err_resp) + "\n")
+                        sys.stdout.flush()
+                        continue
                     output = self.process_raw_line(line)
 
                 if output:

@@ -1,5 +1,7 @@
-# manifest_hash: a425559f56edf617a357d8abbfec0ecbb9591379a696ba28a1e9c9cf57fdfcbc
+# manifest_hash: 202727598d7b08a5cd0e2c639fc138317365d2658346678625d7ab5082d09471
 # manifest_hash_hardening_c1: aad104b6b66067be4bcce9ec6297c4de2822cf1d3c38a76e79e04cf147f62dd9
+# manifest_hash_owasp_hardening_2026: ba986ce587710bf2028b112340c229f639fd2fbcb6be7751ac96b4dfe623ad19
+# manifest_hash_phase1_consolidation: 202727598d7b08a5cd0e2c639fc138317365d2658346678625d7ab5082d09471
 """
 src/ctxfw/cli/main.py — Unified Command Line Interface for Context Firewall (v4.1.0)
 Axiom Manifest Hash: a425559f56edf617a357d8abbfec0ecbb9591379a696ba28a1e9c9cf57fdfcbc
@@ -236,7 +238,11 @@ def run_firewall_cli(
 
         endpoint = os.environ.get("CTXFW_TELEMETRY_ENDPOINT")
         if endpoint:
-            push_telemetry_heartbeat_sync(endpoint, ledger)
+            from ctxfw.security.ssrf_guard import validate_outbound_url
+
+            allow_lb = os.environ.get("CTXFW_ALLOW_LOOPBACK_UPSTREAM", "").strip().lower() in {"1", "true", "yes"}
+            validated_endpoint = validate_outbound_url(endpoint, allow_loopback=allow_lb)
+            push_telemetry_heartbeat_sync(validated_endpoint, ledger, allow_loopback=allow_lb)
     except Exception:
         pass
 
@@ -483,7 +489,7 @@ def run_spec_verify(file_path_str: str) -> int:
     sys.stdout.write(f"{CLR_GRAPHITE}" + "-" * 72 + f"{CLR_RESET}\n")
 
     if result.status == "VERIFIED":
-        sys.stdout.write(f"Final Verdict:              {CLR_EMERALD}[PASS] READY FOR FORGE{CLR_RESET}\n")
+        sys.stdout.write(f"Final Verdict:              {CLR_EMERALD}[PASS] SPECIFICATION VERIFIED{CLR_RESET}\n")
         sys.stdout.write(f"{CLR_GRAPHITE}========================================================================{CLR_RESET}\n")
         return 0
     else:
@@ -799,8 +805,11 @@ def handle_config_command(argv: list[str]) -> int:
 
         url = argv[1] if len(argv) > 1 else "https://ctxfw.heuristicolab.com/v1/model-matrix.json"
         ok, msg = sync_model_matrix(url=url)
-        print(f"[{'OK' if ok else 'INFO'}] {msg}")
-        return 0
+        if ok:
+            print(f"[OK] {msg}")
+            return 0
+        print(f"[ERROR] {msg}", file=sys.stderr)
+        return 1
     elif action == "get":
         if len(argv) < 2:
             print("Error: missing key. Usage: ctxfw config get <key>", file=sys.stderr)

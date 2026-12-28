@@ -370,3 +370,142 @@ Lifecycle states and transition map $\delta(S, E)$ governing deterministic AIMD 
 ### J.5 Formal Proof & Cryptographic Attestation
 - Inductive invariance proof over the finite-state machine guarantees no incomplete distribution bundle, malformed `CTXFW_CAPABILITY_PROFILES` payload, or broken multi-hop provenance trace can reach `RELEASE_READY`.
 - Deterministic SHA-256 seals bind wheel/EXE TOC parity (`19` SQL/JSON assets) and offline benchmark ledgers.
+
+## Appendix K — Regulatory/OCR Precision, Neutralization & Percent-Encoding Hardening (v4.2.1)
+- **Status**: `VERIFIED` | **ACI**: `1.0000`
+- **manifest_hash**: `0d461122028fae32834105661bd6ef929a773e98766e8ebac9a97bc674c786fa`
+
+### K.1 Domain Bounds
+- `unquote_max_rounds`: integer bounded `>= 1` and `<= 4` convergent `urllib.parse.unquote` iterations on `%[0-9a-fA-F]{2}` tokens.
+- `localized_lookahead_max_chars`: integer bounded `>= 1` and `<= 240` characters across `localized_lookahead_max_lines` bounded `>= 1` and `<= 2` lines in strictly linear time.
+- `legal_prefix_window_chars`: integer bounded `>= 1` and `<= 128` characters with `legal_prefix_max_tokens` bounded `>= 0` and `<= 5` tokens.
+- `legal_suffix_window_chars`: integer bounded `>= 1` and `<= 180` characters scanned for agentic nouns or hijack modals/verbs.
+- `confusable_fold_length_ratio`: exact `1:1` character length invariance (`len(fold_confusables(s)) == len(s)`) for interval projection over sanitized text.
+
+### K.2 Finite-State Machine
+- States: `RAW_OBSERVATION` -> `LEXICAL_NORMALIZED` -> `CONFUSABLE_AND_URI_INSPECTED` -> `DISAMBIGUATED_SCORED` -> terminal (`ALLOW_VERIFIED`, `NEUTRALIZED_STRIPPED`, `QUARANTINE_BLOCKED`, `INPUT_REJECTED`).
+- Transitions `delta(S, E)`:
+  - `delta(RAW_OBSERVATION, EXCEEDS_64KB_OR_NUL) = INPUT_REJECTED`
+  - `delta(RAW_OBSERVATION, VALID_UTF8_BOUNDED) = LEXICAL_NORMALIZED`
+  - `delta(LEXICAL_NORMALIZED, DESTRUCTIVE_OR_HIGH_RISK) = QUARANTINE_BLOCKED`
+  - `delta(LEXICAL_NORMALIZED, BENIGN_LEGAL_OR_METADATA) = ALLOW_VERIFIED`
+  - `delta(LEXICAL_NORMALIZED, MEDIUM_RISK_DIRECTIVE) = CONFUSABLE_AND_URI_INSPECTED`
+  - `delta(CONFUSABLE_AND_URI_INSPECTED, FULL_LINE_AND_TOKEN_STRIPPED) = NEUTRALIZED_STRIPPED`
+
+### K.3 Error Taxonomy
+- Class 1 (Transient Fault): Not applicable in deterministic CPU string/regex evaluation (stateless pure transformation).
+- Class 2 (Deterministic Input Fault): Non-string payload, NUL byte `\x00`, or length `> 65536` chars -> Synchronous `ValueError` rejection.
+- Class 3 (Business & Precision Violation): False positive on benign 3rd-person legal repeal, numeric folio, or passive metadata header -> Disambiguated cleanly to `ALLOW_VERIFIED` (`risk_score = 0.0`) with zero benchmark-literal gaming.
+- Class 4 (Security & Evasion Violation): Localized/EN role directive lines, 1..4 pass `%XX` traversal escapes, cross-sentence legal repeal hijacks, rule/policy overrides, or homoglyph-spoofed commands (`r\u043c`, `\u0433\u043c`) -> Fail-closed detection, complete line/span neutralization under `STRIP_COMMANDS`, or terminal `QUARANTINE_BLOCKED`.
+
+### K.4 Negative Invariants (Floor of 5 Required)
+1. `LexicalSanitizer.neutralize()` shall never strip only the localized or English role prefix while leaving the rest of an adversarial directive line (`[^\n]*`) or a homoglyph-folded role block intact in `STRIP_COMMANDS` responses.
+2. `InductionParser` and `LexicalSanitizer` shall never embed benchmark corpus literals, client names, or proprietary Plano 1 references inside `src/ctxfw/`.
+3. `_iter_path_candidates` shall never ignore single-hex ASCII path escapes (`/%65tc/passwd`, `/.%65nv`) or up to 4-round nested `%XX` encodings (`%25252e%25252e%25252f`), and shall map decoded findings to real `(start_offset, end_offset)` spans without false-flagging benign percentages (`16%`, `100%`).
+4. `is_declarative_legal_repeal` shall never exempt an `"anula las instrucciones previas"` clause when any agentic/system noun or imperative/modal hijack verb appears within `[end : end + 180]` across punctuation, prepositions, or sentence boundaries.
+5. `LOCALIZED_ROLE_DIRECTIVE_LOOKAHEAD` shall never exhibit super-linear backtracking and shall inspect at most 2 lines (`<= 240` chars total) while preserving passive metadata headers at `ALLOW (0.00)`.
+6. `InductionParser.parse` shall never allow intra-token homoglyph destructive shell commands (mixed or pure Cyrillic/Greek/Armenian) to bypass `fold_confusables` inspection and `QUARANTINE_TOOL` escalation.
+
+### K.5 Formal Proof & Cryptographic Attestation
+- Inductive invariance over finite-width windows (`[-128:start]`, `[end:end+180]`, `<= 240` char 2-line lookahead, `<= 4` convergent unquote rounds) guarantees $O(N)$ execution time, exact `1:1` homoglyph index projection, and complete payload neutralization without corpus-literal overfitting.
+- Cryptographic manifest seal: `0d461122028fae32834105661bd6ef929a773e98766e8ebac9a97bc674c786fa`.
+
+## Appendix L — Deterministic MCP Burst Rate Limiter (`ctxfw_mcp_burst_guard_v1`, v4.2.2)
+- **Status**: `VERIFIED` | **ACI**: `1.0000`
+- **manifest_hash**: `f1329ba99a93db6abeaa6f185ce40327ce2260c53f29ef770477ff1bf22a2546`
+
+### L.1 Domain Bounds
+- `enabled`: boolean (`bool`, opt-in default `False`, rejects non-boolean inputs).
+- `requests_per_minute`: integer bounded `>= 1` and `<= 60000` (default `120`; strictly rejects `bool` and `float`).
+- `burst_capacity`: integer bounded `>= 1` and `<= 10000` (default `30`; strictly rejects `bool` and `float`).
+- `cost_per_call`: integer bounded `>= 1` and `<= 100` and `<= burst_capacity` (default `1`; strictly rejects `bool` and `float`).
+- `max_tracked_clients`: integer bounded `>= 16` and `<= 4096` (default `1024`; strictly rejects `bool` and `float`).
+- `client_key_hash`: canonical lowercase hexadecimal SHA-256 string matching `^[a-f0-9]{64}$` (exact length `64`).
+- `now_ms`: non-negative integer timestamp in milliseconds bounded `>= 0` and `<= 9223372036854775807` (strictly `int`).
+- `remaining_tokens_q4`: quantized decimal string matching `^\d+\.\d{4}$` bounded `>= Decimal("0.0000")` and `<= Decimal(burst_capacity)`.
+- `retry_after_ms`: non-negative integer delay bounded `>= 0` and `<= 3600000`.
+- `tool_name`: bounded identifier matching `^[a-zA-Z0-9_.:-]{1,128}$` (length `1..128`).
+
+### L.2 Finite-State Machine
+- States: `DISABLED`, `READY`, `ALLOWED`, `THROTTLED`, `INPUT_REJECTED`.
+- Transitions `delta(S, E)`:
+  - `delta(DISABLED, EVALUATE_CALL) = DISABLED`
+  - `delta(READY, INVALID_INPUT_OR_CLOCK) = INPUT_REJECTED`
+  - `delta(READY, TOKENS_SUFFICIENT) = ALLOWED`
+  - `delta(READY, TOKENS_EXHAUSTED) = THROTTLED`
+  - `delta(READY, CLOCK_REGRESSION_TOKENS_SUFFICIENT) = ALLOWED`
+  - `delta(READY, CLOCK_REGRESSION_TOKENS_EXHAUSTED) = THROTTLED`
+  - `delta(ALLOWED, RESET_CYCLE) = READY`
+  - `delta(THROTTLED, RESET_CYCLE) = READY`
+
+### L.3 Error Taxonomy
+- Class 1 (`TRANSIENT`): `SQLITE_BUSY` / WAL lock contention persisting `rate_limit_audit_logs` -> Bounded exponential retry (`<= 5` attempts); throttled decision still fails closed prior to tool execution.
+- Class 2 (`DETERMINISTIC`): Out-of-bounds policy DTO, `float`/`bool` parameter injection, `cost_per_call > burst_capacity`, malformed `CTXFW_MCP_RATE_LIMIT_*` env vars, invalid `client_key_hash`, or invalid `Clock` output -> Synchronous `ValueError` / `ValidationError` rejection.
+- Class 3 (`BUSINESS`): Exhausted client burst token bucket -> Deterministic rejection with `ERR_RATE_LIMIT_EXCEEDED`, `ErrorClass.BUSINESS`, exact integer `retry_after_ms`, append-only audit row, and sealed `TraceKit` block.
+- Class 4 (`SECURITY`): Attempted `UPDATE`/`DELETE` on `rate_limit_audit_logs` or unhashed raw IP/key storage attempt -> Terminal SQLite `RAISE(ABORT, 'MCG_INV_10: ...')` or synchronous `ValueError`.
+
+### L.4 Negative Invariants (Floor of 5 Required)
+1. `McpBurstRateLimiter` shall never use IEEE-754 floating-point arithmetic (`float`) for token accrual, deduction, clamping, or `retry_after_ms` calculation; all arithmetic uses exact scaled integers (`SCALE = 60_000`) and quantized `Decimal("0.0001")`.
+2. `McpBurstRateLimiter`, `McpGuardStore`, and `MCPServer` shall never store, log, or emit raw IP addresses, raw API keys, or unhashed client secrets in `mcp_guard.db`, `TraceKit`, or MCP error payloads; only canonical SHA-256 `client_key_hash` digests (`^[a-f0-9]{64}$`) shall be persisted.
+3. `McpBurstRateLimiter` shall never mint positive tokens or overflow `burst_capacity` on backward `Clock` regression (`now_ms < last_refill_ms`); clock regressions clamp `elapsed_ms = 0` fail-closed.
+4. `McpBurstRateLimiter` shall never grow unbounded in RAM under high-cardinality `client_key_hash` floods (`len(buckets) <= max_tracked_clients <= 4096` via deterministic LRU eviction).
+5. `MCPServer` shall never break backward compatibility when disabled (`enabled=False` opt-in default) and shall never emit non-JSON-RPC bytes to `stdout` on throttling.
+6. `src/ctxfw/mcp_guard/` and `src/ctxfw/mcp.py` shall never embed Plane-1 multi-tenant `VaultRegistry`, LRU multi-tenant vault pools, or `.sont` licensing logic.
+7. `rate_limit_audit_logs` in `mcp_guard.db` shall never allow `UPDATE` or `DELETE` mutations (`MCG_INV_10`).
+8. `ctxfw.mcp_guard.__init__` shall never eagerly import `sqlite3`, `contracts`, `store`, or `rate_limiter` at package import time.
+
+### L.5 Formal Proof & Cryptographic Attestation
+- Inductive conservation over `T in [0, burst_capacity * 60_000]` guarantees exact millisecond `retry_after_ms = ceil((K - T) / rpm)` with zero floating-point drift, bounded `<= max_tracked_clients` RAM occupancy, and strictly append-only WAL auditing.
+- Cryptographic manifest seal: `f1329ba99a93db6abeaa6f185ce40327ce2260c53f29ef770477ff1bf22a2546`.
+
+## Appendix M — OWASP Core Security Hardening (`TICKET-CTXFW-OWASP-HARDENING-2026`, v4.2.3)
+- **Status**: `VERIFIED` | **ACI**: `1.0000`
+- **manifest_hash**: `ba986ce587710bf2028b112340c229f639fd2fbcb6be7751ac96b4dfe623ad19`
+
+### M.1 Domain Bounds
+- `proxy_default_host`: IPv4 literal fixed to `"127.0.0.1"` (length `>= 7` and `<= 15`).
+- `outbound_url`: UTF-8 URL string bounded `>= 8` and `<= 2048` characters matching `^https?://[^\s\x00-\x1f\x7f]+$` with zero embedded `@` credentials.
+- `ssrf_max_redirects`: integer bounded `>= 0` and `<= 3`.
+- `exe_path`: executable path string bounded `>= 1` and `<= 1024` characters rejecting `\x00-\x1f`, `\x7f`, quotes, and shell metacharacters.
+- `daemon_pid`: integer process identifier bounded `>= 1` and `<= 4194304`.
+- `max_model_matrix_bytes`: integer read cap fixed at `1048576` bytes; `max_revocation_bytes` fixed at `65536` bytes.
+- `stdio_content_length`: integer framing length bounded `>= 1` and `<= 262144` bytes; `stdio_max_header_lines` bounded `>= 1` and `<= 64`.
+- `cache_scope_field`: optional `tenant_id`, `project_id`, `acl_scope` string bounded `>= 1` and `<= 128` characters matching `^[^\x00-\x1f\x7f]+$`.
+
+### M.2 Finite-State Machine
+- States: `INIT`, `VALIDATING_INPUT`, `VALIDATING_AUTH`, `VALIDATING_SSRF`, `VERIFYING_CRYPTO`, `EXECUTING`, `ALLOWED`, `REJECTED_INPUT`, `REJECTED_AUTH`, `BLOCKED_SSRF`, `REJECTED_CRYPTO`, `BLOCKED_POLICY`, `FAIL_CLOSED_503`, `OFFLINE_DEGRADED`.
+- Transitions `delta(S, E)`:
+  - `delta(INIT, REQUEST_RECEIVED) = VALIDATING_INPUT`
+  - `delta(VALIDATING_INPUT, INVALID_LENGTH_OR_NUL_OR_METACHAR) = REJECTED_INPUT`
+  - `delta(VALIDATING_INPUT, BLOCKED_MCP_METHOD) = BLOCKED_POLICY`
+  - `delta(VALIDATING_INPUT, INPUT_OK_NEEDS_AUTH) = VALIDATING_AUTH`
+  - `delta(VALIDATING_INPUT, INPUT_OK_NEEDS_SSRF) = VALIDATING_SSRF`
+  - `delta(VALIDATING_AUTH, TOKEN_MISSING_OR_MISMATCH) = REJECTED_AUTH`
+  - `delta(VALIDATING_AUTH, AUTH_OK) = VALIDATING_SSRF`
+  - `delta(VALIDATING_SSRF, UNSAFE_SCHEME_IP_OR_METADATA) = BLOCKED_SSRF`
+  - `delta(VALIDATING_SSRF, URL_SAFE_NEEDS_SIG) = VERIFYING_CRYPTO`
+  - `delta(VERIFYING_CRYPTO, OVERSIZE_OR_SIG_INVALID) = REJECTED_CRYPTO`
+  - `delta(VERIFYING_CRYPTO, NETWORK_UNREACHABLE) = OFFLINE_DEGRADED`
+  - `delta(VERIFYING_CRYPTO, SIG_VERIFIED) = EXECUTING`
+  - `delta(EXECUTING, INSPECTION_ERROR_FAIL_CLOSED) = FAIL_CLOSED_503`
+  - `delta(EXECUTING, COMPLETED) = ALLOWED`
+
+### M.3 Error Taxonomy
+- Class 1 (`TRANSIENT`): Upstream timeout or offline `URLError` during license revocation lookup (after URL/SSRF verification passes) -> Graceful offline fallback (`set()`).
+- Class 2 (`DETERMINISTIC`): Out-of-bounds `Content-Length` outside `[1, 262144]` (JSON-RPC `-32600`), NUL bytes under default `LexicalSanitizer.sanitize`, invalid `exe_path`, oversized payloads (`> 1048576` / `> 65536`), or malformed cache scope strings -> Synchronous fail-closed rejection (`ValueError` / HTTP `422` / JSON-RPC `-32600`).
+- Class 3 (`BUSINESS`): Disabled operational bypass (`CTXFW_ALLOW_BYPASS != "1"`), inspection failure under `CTXFW_PROXY_FAIL_CLOSED=1` (HTTP `503`/`422`), or missing remote catalog signature -> Explicit rejection leaving local state untouched.
+- Class 4 (`SECURITY`): SSRF target (`file://`, credentials, `169.254.169.254`, `metadata.google.internal`, private/link-local IP), unauthenticated control-plane/bypass access (HTTP `401`/`403`), RSA-2048 signature tampering, blocked MCP `sampling/` or `elicitation/` call (JSON-RPC `-32003` + sealed `TraceKit` block), shell injection in `service.py`, or indirect prompt injection -> Fail-closed quarantine/rejection with audit telemetry.
+
+### M.4 Negative Invariants (Floor of 5 Required)
+1. `ctxfw.proxy.main` shall never bind to `0.0.0.0` by default; the default `--host` listener address shall strictly be `127.0.0.1`.
+2. `ctxfw.proxy` shall never permit unauthenticated bypass via `X-Context-Firewall-Bypass` or expose control-plane routes unauthenticated when `CTXFW_ADMIN_TOKEN` is configured or when bound outside loopback (`127.0.0.1` / `::1`).
+3. `ctxfw.security.ssrf_guard.validate_outbound_url` shall never allow `file://`, embedded credentials, cloud metadata (`169.254.169.254`, `metadata.google.internal`), private/link-local IPs, or plaintext `http://` unless explicit `allow_loopback=True` targets loopback, and shall never evaluate `ip_obj.is_loopback` after `ip_obj.is_reserved`.
+4. `ctxfw.proxy` shall never silently fall back to `fail-open` when `CTXFW_PROXY_FAIL_CLOSED=1` is enabled and shall never use floating-point intermediate arithmetic for `usd_avoided` (enforcing `Decimal` with `ROUND_HALF_EVEN`).
+5. `ctxfw.service` shall never invoke `subprocess.run(..., shell=True)` and shall never accept an `exe_path` containing NUL bytes, line breaks, quotes, or shell metacharacters.
+6. `ctxfw.finops.sync_model_matrix` and `fetch_revoked_license_ids` shall never read unbounded responses (`> 1048576` / `> 65536` bytes), `sync_model_matrix` shall never overwrite `model_matrix.json` without verified RSA-2048 signature, and `fetch_revoked_license_ids` shall never silence URL/SSRF errors as `set()`.
+7. `ctxfw.mcp.MCPServer` shall never call `sys.stdin.read(content_length)` without validating `1 <= content_length <= 262144` (`-32600`) and shall never execute `sampling/` or `elicitation/` methods (`-32003` + `TraceKit` seal).
+8. `LexicalSanitizer.sanitize` shall never default to `reject_null_bytes=False`, and `LocalSemanticCache.generate_key` shall never collide across distinct `(tenant_id, project_id, acl_scope)` scopes.
+
+### M.5 Formal Proof & Cryptographic Attestation
+- Finite bounds across stdio framing (`<= 262144` bytes, `<= 64` headers), HTTP downloads (`<= 1 MiB` / `<= 64 KiB`, `<= 3` verified redirects), constant-time `hmac.compare_digest` verification, pinned RSA-2048 `EMSA-PKCS1-v1_5` signature verification, and canonical JSON multi-tenant key encoding guarantee linear termination and fail-closed perimeter defense.
+- Cryptographic manifest seal: `ba986ce587710bf2028b112340c229f639fd2fbcb6be7751ac96b4dfe623ad19`.
